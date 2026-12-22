@@ -98,7 +98,7 @@ button,select{font:inherit;color:inherit}button{cursor:pointer}
     <div class="gpu-error" id="gpuError">WebGL is unavailable. Open this file in a WebGL-capable browser.</div>
     <div class="overlay" id="overlay"><div class="result-card"><div class="small">MATCH COMPLETE</div><h2 id="winner"></h2><p id="summary"></p><div class="rematch"><button class="btn primary" id="again">Next Round</button><span><strong id="countdown">5</strong>s until next round</span></div></div></div>
   </section>
-  <nav class="controls" aria-label="Battle controls"><button class="btn" id="pause">⏸ Pause</button><button class="btn" id="restart">↻ Restart</button><select class="select" id="speed" aria-label="Playback Speed"><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option></select><span class="gap"></span><button class="btn" id="cameraMode" aria-pressed="true">Dynamic Camera</button><button class="btn" id="soundMode" aria-pressed="false">Sound Off</button><select hidden class="select" id="soundSync" aria-label="AV Sync Compensation" title="Increase compensation if audio plays after the image."><option value="auto">Sync · Auto</option><option value="0">Sync 0 ms</option><option value="20">Sync 20 ms</option><option value="40">Sync 40 ms</option><option value="60">Sync 60 ms</option><option value="80">Sync 80 ms</option><option value="100">Sync 100 ms</option><option value="120">Sync 120 ms</option><option value="150">Sync 150 ms</option><option value="180">Sync 180 ms</option><option value="200">Sync 200 ms</option><option value="230">Sync 230 ms</option><option value="260">Sync 260 ms</option><option value="300">Sync 300 ms</option><option value="350">Sync 350 ms</option><option value="400">Sync 400 ms</option></select></nav>
+  <nav class="controls" aria-label="Battle controls"><button class="btn" id="pause">⏸ Pause</button><button class="btn" id="restart">↻ Restart</button><select class="select" id="speed" aria-label="Playback Speed"><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option></select><span class="gap"></span><select class="select" id="quality" aria-label="Graphics quality"><option value="auto" selected>Quality · Auto</option><option value="0">Quality · High</option><option value="1">Quality · Medium</option><option value="2">Quality · Low</option><option value="3">Quality · Minimum</option></select><button class="btn" id="cameraMode" aria-pressed="true">Dynamic Camera</button><button class="btn" id="soundMode" aria-pressed="false">Sound Off</button><select hidden class="select" id="soundSync" aria-label="AV Sync Compensation" title="Increase compensation if audio plays after the image."><option value="auto">Sync · Auto</option><option value="0">Sync 0 ms</option><option value="20">Sync 20 ms</option><option value="40">Sync 40 ms</option><option value="60">Sync 60 ms</option><option value="80">Sync 80 ms</option><option value="100">Sync 100 ms</option><option value="120">Sync 120 ms</option><option value="150">Sync 150 ms</option><option value="180">Sync 180 ms</option><option value="200">Sync 200 ms</option><option value="230">Sync 230 ms</option><option value="260">Sync 260 ms</option><option value="300">Sync 300 ms</option><option value="350">Sync 350 ms</option><option value="400">Sync 400 ms</option></select></nav>
   <details class="more"><summary>Pilot data and match stats</summary>
   <section class="pilot-panel" aria-label="Pilot Attributes"><table class="pilot-stats"><thead><tr><th scope="col">Pilot</th><th scope="col">Melee</th><th scope="col">Ranged</th><th scope="col">Accuracy</th><th scope="col">Evade</th><th scope="col">Skill</th><th scope="col">Defense</th><th scope="col">Newtype</th></tr></thead><tbody><tr><th scope="row" class="red-t"><span id="rtableName">Char</span><span class="stat-ms">Sazabi</span></th><td id="rstat_melee"></td><td id="rstat_shooting"></td><td id="rstat_accuracy"></td><td id="rstat_evade"></td><td id="rstat_skill"></td><td id="rstat_defense"></td><td id="rstat_newtype"></td></tr><tr><th scope="row" class="blue-t"><span id="btableName">Amuro</span><span class="stat-ms">ν Gundam</span></th><td id="bstat_melee"></td><td id="bstat_shooting"></td><td id="bstat_accuracy"></td><td id="bstat_evade"></td><td id="bstat_skill"></td><td id="bstat_defense"></td><td id="bstat_newtype"></td></tr></tbody></table></section>
   <section class="stats-panel">
@@ -107,6 +107,7 @@ button,select{font:inherit;color:inherit}button{cursor:pointer}
     <div class="metric"><div class="metric-label">Bank Hits</div><div class="metric-value"><span class="red-t" id="rbanks">0</span><small> : </small><span class="blue-t" id="bbanks">0</span></div></div>
     <div class="metric accent"><div class="metric-label">Live Beams</div><div class="metric-value" id="live">0</div></div>
   </section>
+  <p class="help">Graphics: <span id="gpuInfo">measuring…</span></p>
   <p class="help">Each pilot can switch between the beam rifle and beam saber, and deploy funnels independently. Rifles carry 60 rounds; a hit deals 25 HP, and each beam can bounce twice. Saber hits deal 20 HP. Each pilot has five shared funnel deployments with a 10-second cooldown. An attack deployment launches three funnels with six shots each. Defensive deployments create a six-second I-Field. Press Space to pause or resume.</p>
   </details>
 </main>
@@ -1551,25 +1552,27 @@ function link(vs,fs){
  if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p)||'shader link failed');
  gl.deleteShader(a);gl.deleteShader(b);return p
 }
-// The deck material is a baked texture; the lens adds bloom and a vignette.
-let deckProgram=null,blurProgram=null,lensProgram=null,screenBuffer=null,deckTexture=null,grainTexture=null,glowTargets=[],glowStart=0,uni={};
+// The deck material is a baked texture, lit by a small blurred glow buffer.
+let deckProgram=null,blurProgram=null,screenBuffer=null,deckTexture=null,grainTexture=null,glowTargets=[],glowStart=0,uni={};
 const DECK_PAD=64;
 function initGPU(){
  try{
-  gl=canvas.getContext('webgl',{alpha:false,antialias:true,depth:false,stencil:false,preserveDrawingBuffer:false,powerPreference:'high-performance'})||canvas.getContext('experimental-webgl',{alpha:false,antialias:true,depth:false,stencil:false});
+  // Dense screens need no multisampling; it is the costliest per-pixel step.
+  const wants={alpha:false,antialias:(window.devicePixelRatio||1)<1.4&&!slowGPU(),depth:false,stencil:false,preserveDrawingBuffer:false,powerPreference:'high-performance'};
+  gl=canvas.getContext('webgl2',wants)||canvas.getContext('webgl',wants);
   if(!gl)throw Error('WebGL is unavailable');
   program=link('attribute vec2 pos;attribute vec4 tint;uniform vec3 view;varying lowp vec4 vColor;void main(){vec2 world=(pos-view.xy)*view.z+vec2(550.0,315.0);vec2 uv=world/vec2(1100.0,630.0);gl_Position=vec4(uv.x*2.0-1.0,1.0-uv.y*2.0,0.0,1.0);vColor=tint;}','precision mediump float;varying lowp vec4 vColor;void main(){gl_FragColor=vColor;}');
   const cover='attribute vec2 pos;varying vec2 uv;void main(){uv=pos*.5+.5;gl_Position=vec4(pos,0.0,1.0);}';
-  deckProgram=link('attribute vec2 pos;uniform highp vec3 view;varying highp vec2 at;void main(){at=(pos*vec2(.5,-.5)*vec2(1100.0,630.0))/view.z+view.xy;gl_Position=vec4(pos,0.0,1.0);}',
-   'precision highp float;varying highp vec2 at;uniform sampler2D deck,grain;void main(){vec2 uv=(at+64.0)/vec2(1228.0,758.0);vec3 c=texture2D(deck,uv).rgb;float g=texture2D(grain,at/96.0).r*.6+texture2D(grain,at/23.0).r*.4;gl_FragColor=vec4(c*(.80+.40*g),1.0);}');
+  // One opaque pass paints deck, glow and vignette together, so every pixel of
+  // the backdrop is shaded once per frame.
+  deckProgram=link('attribute vec2 pos;uniform highp vec3 view;varying highp vec2 at;varying vec2 uv;void main(){uv=pos*.5+.5;at=(pos*vec2(.5,-.5)*vec2(1100.0,630.0))/view.z+view.xy;gl_Position=vec4(pos,0.0,1.0);}',
+   'precision mediump float;varying highp vec2 at;varying vec2 uv;uniform sampler2D deck,grain,near,far;uniform float glow;void main(){vec3 c=texture2D(deck,(at+64.0)/vec2(1228.0,758.0)).rgb*(.80+.40*texture2D(grain,at/64.0).r);vec2 q=(uv-.5)*vec2(1.12,1.0);c*=1.0-smoothstep(.22,.95,dot(q,q)*2.2)*.62;if(glow>0.0)c+=texture2D(near,uv).rgb*.75+texture2D(far,uv).rgb*1.15;gl_FragColor=vec4(c,1.0);}');
   blurProgram=link(cover,'precision mediump float;varying vec2 uv;uniform sampler2D src;uniform vec2 d;void main(){vec3 c=texture2D(src,uv).rgb*.227;c+=(texture2D(src,uv+d*1.385).rgb+texture2D(src,uv-d*1.385).rgb)*.316;c+=(texture2D(src,uv+d*3.231).rgb+texture2D(src,uv-d*3.231).rgb)*.0703;gl_FragColor=vec4(c,1.0);}');
-  lensProgram=link(cover,'precision mediump float;varying vec2 uv;uniform sampler2D near,far;void main(){vec3 c=texture2D(near,uv).rgb*.62+texture2D(far,uv).rgb*.85;vec2 q=(uv-.5)*vec2(1.12,1.0);float v=1.0-smoothstep(.22,.95,dot(q,q)*2.2)*.62;gl_FragColor=vec4(c,v);}');
   locPos=0;locColor=1;gl.enableVertexAttribArray(0);gl.enableVertexAttribArray(1);
   locView=gl.getUniformLocation(program,'view');
-  uni={deckView:gl.getUniformLocation(deckProgram,'view'),blurStep:gl.getUniformLocation(blurProgram,'d')};
-  gl.useProgram(deckProgram);gl.uniform1i(gl.getUniformLocation(deckProgram,'deck'),0);gl.uniform1i(gl.getUniformLocation(deckProgram,'grain'),1);
+  uni={deckView:gl.getUniformLocation(deckProgram,'view'),glow:gl.getUniformLocation(deckProgram,'glow'),blurStep:gl.getUniformLocation(blurProgram,'d')};
+  gl.useProgram(deckProgram);gl.uniform1i(gl.getUniformLocation(deckProgram,'deck'),0);['grain','near','far'].forEach((k,i)=>gl.uniform1i(gl.getUniformLocation(deckProgram,k),i+1));
   gl.useProgram(blurProgram);gl.uniform1i(gl.getUniformLocation(blurProgram,'src'),0);
-  gl.useProgram(lensProgram);gl.uniform1i(gl.getUniformLocation(lensProgram,'near'),0);gl.uniform1i(gl.getUniformLocation(lensProgram,'far'),1);
   gl.disable(gl.DEPTH_TEST);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
   gl.clearColor(0,0,0,1);
   screenBuffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,screenBuffer);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
@@ -1587,14 +1590,40 @@ function uploadTexture(source,wrap){
  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,wrap===gl.REPEAT?gl.LINEAR_MIPMAP_LINEAR:gl.LINEAR);
  return t
 }
-// Match the drawing buffer to the real pixels on screen (capped at 2x).
+// Quality steps trade sharpness and glow for speed. "Auto" starts high and
+// steps down only while frames really arrive late.
+const QUALITY=[{name:'High',ratio:1.5,cap:1920,glow:true},{name:'Medium',ratio:1,cap:1400,glow:true},{name:'Low',ratio:.75,cap:1000,glow:true},{name:'Minimum',ratio:.6,cap:760,glow:false}];
+let quality=0,autoQuality=true,gpuName='',paceSum=0,paceCount=0,paceSkip=20,paceStart=0;
+function slowGPU(){
+ if(!gpuName)try{
+  const probe=document.createElement('canvas').getContext('webgl'),info=probe.getExtension('WEBGL_debug_renderer_info');
+  gpuName=String(probe.getParameter(info?info.UNMASKED_RENDERER_WEBGL:probe.RENDERER));
+  probe.getExtension('WEBGL_lose_context')?.loseContext()
+ }catch(err){gpuName='Unknown'}
+ return /swiftshader|basic render|llvmpipe|software/i.test(gpuName)
+}
+function setQuality(level){
+ quality=clamp(level,0,QUALITY.length-1);paceSum=paceCount=0;paceSkip=12;fitCanvas(true)
+}
+function watchPace(dt){
+ if(paceSkip>0){paceSkip--;return}
+ if(dt<=0||dt>.5)return;
+ paceSum+=dt;if(++paceCount<40)return;
+ const mean=paceSum/paceCount;paceSum=paceCount=0;
+ textIfChanged($('gpuInfo'),QUALITY[quality].name+' · '+canvas.width+'×'+canvas.height+' · '+Math.round(1/mean)+' fps · '+gpuName);
+ if(!autoQuality||mean<.0195)return;
+ if(quality<QUALITY.length-1){if(!paceStart)paceStart=mean;setQuality(quality+1);return}
+ // Every step was tried and the pace never moved: the limit is not the
+ // picture (a 30 Hz screen, a busy machine), so give the detail back.
+ if(paceStart&&mean>paceStart*.9&&!slowGPU()){autoQuality=false;setQuality(1)}
+}
 function fitCanvas(force=false){
  if(!gpuOK)return;
- const wide=canvas.clientWidth||W,w=Math.round(clamp(wide*Math.min(2,window.devicePixelRatio||1),640,2400)),h=Math.round(w*H/W);
+ const wide=canvas.clientWidth||W,w=2*Math.round(.5*clamp(wide*Math.min(QUALITY[quality].ratio,(window.devicePixelRatio||1)*Math.min(1,QUALITY[quality].ratio)),480,QUALITY[quality].cap)),h=Math.round(w*H/W);
  if(!force&&canvas.width===w&&canvas.height===h)return;
  canvas.width=w;canvas.height=h;
  for(const g of glowTargets){gl.deleteFramebuffer(g.fb);gl.deleteTexture(g.tex)}
- glowTargets=[4,4,14,14].map(k=>{
+ glowTargets=[5,5,16,16].map(k=>{
   const tw=Math.max(8,Math.round(w/k)),th=Math.max(8,Math.round(h/k)),tex=gl.createTexture(),fb=gl.createFramebuffer();
   gl.bindTexture(gl.TEXTURE_2D,tex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,tw,th,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
   for(const [k2,v] of [[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE],[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR]])gl.texParameteri(gl.TEXTURE_2D,k2,v);
@@ -2667,11 +2696,10 @@ function render(dt){
  updateCamera(dt);
  for(const b of bots)updateBotVisualPose(b);
  recordMotionVisuals();updateBladeTrails();meshLen=0;glowCuts.length=0;
- // Beams and thrusters light the deck they pass over.
+ // Suits, fields and blasts light the deck around them.
  const pools=meshLen;
- for(const p of bullets){const c=p.owner?C.blue:C.red;disc(p.x,p.y,74,c,.15,24,0);disc(p.x,p.y,30,c,.16,18,0)}
  for(const b of bots)if(b.hp>0){const c=b.team?C.blue:C.red;disc(b.x,b.y+6,58,c,b.dash?.24:.09,24,0);if(b.pack.unit?.mode==='field')disc(b.x,b.y,96,fieldTint,.15,28,0)}
- for(const fx of explosions)disc(fx.x,fx.y,130,C.fire,.34*fx.life/fx.max,28,0);
+ for(const fx of explosions)disc(fx.x,fx.y,95,C.fire,.34*fx.life/fx.max,28,0);
  glowCuts.push(pools,meshLen);
  for(const f of ripples)ring(f.x,f.y,f.r,1.5,col(f.color),f.life/f.max,0,Math.PI*2,16);
  for(const p of bullets)drawGPUBullet(p);
@@ -2689,33 +2717,34 @@ function render(dt){
  submitDisplayFrame(alignFrame(dt));
 }
 function submitDisplayFrame(f){
- const view=!dynamicCamera?[W/2,H/2,1]:!f.dynamic&&f.altZ?[f.altX,f.altY,f.altZ]:[f.rx,f.ry,f.z];
- const screen=buffer=>{gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);gl.disableVertexAttribArray(1)};
+ const view=!dynamicCamera?[W/2,H/2,1]:!f.dynamic&&f.altZ?[f.altX,f.altY,f.altZ]:[f.rx,f.ry,f.z],glow=QUALITY[quality].glow;
+ const screen=()=>{gl.bindBuffer(gl.ARRAY_BUFFER,screenBuffer);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);gl.disableVertexAttribArray(1);gl.disable(gl.BLEND)};
+ const solidMesh=()=>{gl.enableVertexAttribArray(1);gl.enable(gl.BLEND);gl.useProgram(program);gl.uniform3fv(locView,view)};
+ // Fresh storage every frame: never wait for the GPU to finish the last one.
  const bytes=f.len*4;gl.bindBuffer(gl.ARRAY_BUFFER,dynamicBuffer);
- if(bytes>dynamicCapacity){dynamicCapacity=Math.max(262144,2**Math.ceil(Math.log2(bytes)));gl.bufferData(gl.ARRAY_BUFFER,dynamicCapacity,gl.DYNAMIC_DRAW)}
+ if(bytes>dynamicCapacity)dynamicCapacity=Math.max(262144,2**Math.ceil(Math.log2(bytes)));
+ gl.bufferData(gl.ARRAY_BUFFER,dynamicCapacity,gl.STREAM_DRAW);
  if(f.len>0)gl.bufferSubData(gl.ARRAY_BUFFER,0,f.data.subarray(0,f.len));
- // 1. Scene.
- gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,canvas.width,canvas.height);
- screen(screenBuffer);gl.useProgram(deckProgram);gl.uniform3fv(uni.deckView,view);
- gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,grainTexture);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,deckTexture);
- gl.disable(gl.BLEND);gl.drawArrays(gl.TRIANGLES,0,3);gl.enable(gl.BLEND);
- gl.enableVertexAttribArray(1);gl.useProgram(program);gl.uniform3fv(locView,view);
- bindBuffer(staticBuffer);gl.drawArrays(gl.TRIANGLES,0,staticCount);
- bindBuffer(dynamicBuffer);if(f.len>0)gl.drawArrays(gl.TRIANGLES,0,f.len/floatStride);
- // 2. Only luminous geometry reaches the bloom targets; armour is skipped.
  const [a,b,c,d]=glowTargets;
- gl.bindFramebuffer(gl.FRAMEBUFFER,a.fb);gl.viewport(0,0,a.w,a.h);gl.clear(gl.COLOR_BUFFER_BIT);
- bindBuffer(staticBuffer);gl.drawArrays(gl.TRIANGLES,glowStart,staticCount-glowStart);
- bindBuffer(dynamicBuffer);let from=0;const cuts=f.cuts||[];
- for(let i=0;i<=cuts.length;i+=2){const to=i<cuts.length?cuts[i]:f.len;if(to>from)gl.drawArrays(gl.TRIANGLES,from/floatStride,(to-from)/floatStride);from=cuts[i+1]}
- screen(screenBuffer);gl.useProgram(blurProgram);gl.disable(gl.BLEND);
- const blur=(src,dst,x,y)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,dst.fb);gl.viewport(0,0,dst.w,dst.h);gl.bindTexture(gl.TEXTURE_2D,src.tex);gl.uniform2f(uni.blurStep,x/src.w,y/src.h);gl.drawArrays(gl.TRIANGLES,0,3)};
- blur(a,b,1,0);blur(b,a,0,1);blur(a,c,1.4,1.4);blur(c,d,1,0);blur(d,c,0,1);blur(c,d,1.8,0);blur(d,c,0,1.8);
- // 3. Lens: add the glow and close the corners.
+ if(glow){
+  // 1. Luminous geometry only, into a small buffer, blurred at two widths.
+  gl.bindFramebuffer(gl.FRAMEBUFFER,a.fb);gl.viewport(0,0,a.w,a.h);gl.clear(gl.COLOR_BUFFER_BIT);
+  solidMesh();bindBuffer(staticBuffer);gl.drawArrays(gl.TRIANGLES,glowStart,staticCount-glowStart);
+  bindBuffer(dynamicBuffer);let from=0;const cuts=f.cuts||[];
+  for(let i=0;i<=cuts.length;i+=2){const to=i<cuts.length?cuts[i]:f.len;if(to>from)gl.drawArrays(gl.TRIANGLES,from/floatStride,(to-from)/floatStride);from=cuts[i+1]}
+  screen();gl.useProgram(blurProgram);gl.activeTexture(gl.TEXTURE0);
+  const blur=(src,dst,x,y)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,dst.fb);gl.viewport(0,0,dst.w,dst.h);gl.bindTexture(gl.TEXTURE_2D,src.tex);gl.uniform2f(uni.blurStep,x/src.w,y/src.h);gl.drawArrays(gl.TRIANGLES,0,3)};
+  blur(a,b,1,0);blur(b,a,0,1);blur(a,c,1.4,1.4);blur(c,d,1.5,0);blur(d,c,0,1.5)
+ }
+ // 2. Backdrop, then blocks and suits.
  gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,canvas.width,canvas.height);
- gl.useProgram(lensProgram);gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,c.tex);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,a.tex);
- gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.SRC_ALPHA);gl.drawArrays(gl.TRIANGLES,0,3);
- gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.enableVertexAttribArray(1);
+ screen();gl.useProgram(deckProgram);gl.uniform3fv(uni.deckView,view);gl.uniform1f(uni.glow,glow?1:0);
+ [deckTexture,grainTexture,a.tex,c.tex].forEach((t,i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,t)});
+ gl.drawArrays(gl.TRIANGLES,0,3);
+ // Do not leave a glow target bound for reading while it is drawn to next.
+ for(const i of [2,3]){gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,null)}
+ solidMesh();bindBuffer(staticBuffer);gl.drawArrays(gl.TRIANGLES,0,staticCount);
+ bindBuffer(dynamicBuffer);if(f.len>0)gl.drawArrays(gl.TRIANGLES,0,f.len/floatStride);
  presentHUD(f);
 }
 function resetPresentationClock(){
@@ -2780,6 +2809,7 @@ function loop(now){
     }
    }
   }
+  if(!paused)watchPace(rawDt);
   uiTick+=rawDt;render(paused?0:rawDt);redraw=false
  }
  requestAnimationFrame(loop)
@@ -2793,7 +2823,9 @@ document.addEventListener('keydown',e=>{
  if(document.activeElement.tagName!=='BUTTON'&&document.activeElement.tagName!=='SELECT'){e.preventDefault();if(!e.repeat)$('pause').click()}
 });
 document.addEventListener('visibilitychange',()=>{resetPresentationClock();if(!document.hidden)scheduleSoundWarmup()});
-initGPU();
+if(slowGPU())quality=QUALITY.length-1;
+initGPU();solid(0,0);bladeNav=makeBladeNav();
+$('quality').addEventListener('change',e=>{autoQuality=e.target.value==='auto';paceStart=0;setQuality(autoQuality?(slowGPU()?3:0):Number(e.target.value))});
 if(window.ResizeObserver)new ResizeObserver(()=>fitCanvas()).observe(canvas);else addEventListener('resize',()=>fitCanvas());
 let battleStarted=false;
 $('launchBattle').addEventListener('click',async()=>{
