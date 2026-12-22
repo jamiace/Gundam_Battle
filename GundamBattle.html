@@ -1553,25 +1553,30 @@ function link(vs,fs){
  gl.deleteShader(a);gl.deleteShader(b);return p
 }
 // The deck material is a baked texture, lit by a small blurred glow buffer.
-let deckProgram=null,blurProgram=null,screenBuffer=null,deckTexture=null,grainTexture=null,glowTargets=[],glowStart=0,uni={};
+let deckProgram=null,blurProgram=null,glowProgram=null,lightProgram=null,screenBuffer=null,deckTexture=null,grainTexture=null,glowTargets=[],glowStart=0,uni={};
 const DECK_PAD=64;
 function initGPU(){
  try{
-  // Dense screens need no multisampling; it is the costliest per-pixel step.
-  const wants={alpha:false,antialias:(window.devicePixelRatio||1)<1.4&&!slowGPU(),depth:false,stencil:false,preserveDrawingBuffer:false,powerPreference:'high-performance'};
+  // Smooth edges everywhere except on software renderers.
+  const wants={alpha:false,antialias:!slowGPU(),depth:false,stencil:false,preserveDrawingBuffer:false,powerPreference:'high-performance'};
   gl=canvas.getContext('webgl2',wants)||canvas.getContext('webgl',wants);
   if(!gl)throw Error('WebGL is unavailable');
-  program=link('attribute vec2 pos;attribute vec4 tint;uniform vec3 view;varying lowp vec4 vColor;void main(){vec2 world=(pos-view.xy)*view.z+vec2(550.0,315.0);vec2 uv=world/vec2(1100.0,630.0);gl_Position=vec4(uv.x*2.0-1.0,1.0-uv.y*2.0,0.0,1.0);vColor=tint;}','precision mediump float;varying lowp vec4 vColor;void main(){gl_FragColor=vColor;}');
+  const meshVS='attribute vec2 pos;attribute vec4 tint;uniform vec3 view;varying lowp vec4 vColor;varying vec2 uv;void main(){vec2 world=(pos-view.xy)*view.z+vec2(550.0,315.0);uv=world/vec2(1100.0,630.0);uv.y=1.0-uv.y;gl_Position=vec4(uv*2.0-1.0,0.0,1.0);vColor=tint;}';
+  // The light buffer holds the finished glow (rgb) and vignette (a). Both the
+  // deck and the meshes read it while they are being drawn, so glow spills
+  // over suits and blocks without another full-screen pass.
+  glowProgram=link(meshVS,'precision mediump float;varying lowp vec4 vColor;void main(){gl_FragColor=vColor;}');
+  program=link(meshVS,'precision mediump float;varying lowp vec4 vColor;varying vec2 uv;uniform sampler2D light;void main(){vec4 l=texture2D(light,uv);gl_FragColor=vec4(vColor.rgb*l.a+l.rgb*.5,vColor.a);}');
   const cover='attribute vec2 pos;varying vec2 uv;void main(){uv=pos*.5+.5;gl_Position=vec4(pos,0.0,1.0);}';
-  // One opaque pass paints deck, glow and vignette together, so every pixel of
-  // the backdrop is shaded once per frame.
   deckProgram=link('attribute vec2 pos;uniform highp vec3 view;varying highp vec2 at;varying vec2 uv;void main(){uv=pos*.5+.5;at=(pos*vec2(.5,-.5)*vec2(1100.0,630.0))/view.z+view.xy;gl_Position=vec4(pos,0.0,1.0);}',
-   'precision mediump float;varying highp vec2 at;varying vec2 uv;uniform sampler2D deck,grain,near,far;uniform float glow;void main(){vec3 c=texture2D(deck,(at+64.0)/vec2(1228.0,758.0)).rgb*(.80+.40*texture2D(grain,at/64.0).r);vec2 q=(uv-.5)*vec2(1.12,1.0);c*=1.0-smoothstep(.22,.95,dot(q,q)*2.2)*.62;if(glow>0.0)c+=texture2D(near,uv).rgb*.75+texture2D(far,uv).rgb*1.15;gl_FragColor=vec4(c,1.0);}');
+   'precision mediump float;varying highp vec2 at;varying vec2 uv;uniform sampler2D light,deck,grain;void main(){vec4 l=texture2D(light,uv);gl_FragColor=vec4(texture2D(deck,(at+64.0)/vec2(1228.0,758.0)).rgb*(.80+.40*texture2D(grain,at/64.0).r)*l.a+l.rgb,1.0);}');
+  lightProgram=link(cover,'precision mediump float;varying vec2 uv;uniform sampler2D near,far;void main(){vec3 c=texture2D(near,uv).rgb*.66+texture2D(far,uv).rgb*.95;vec2 q=(uv-.5)*vec2(1.12,1.0);gl_FragColor=vec4(c,1.0-smoothstep(.22,.95,dot(q,q)*2.2)*.55);}');
   blurProgram=link(cover,'precision mediump float;varying vec2 uv;uniform sampler2D src;uniform vec2 d;void main(){vec3 c=texture2D(src,uv).rgb*.227;c+=(texture2D(src,uv+d*1.385).rgb+texture2D(src,uv-d*1.385).rgb)*.316;c+=(texture2D(src,uv+d*3.231).rgb+texture2D(src,uv-d*3.231).rgb)*.0703;gl_FragColor=vec4(c,1.0);}');
   locPos=0;locColor=1;gl.enableVertexAttribArray(0);gl.enableVertexAttribArray(1);
-  locView=gl.getUniformLocation(program,'view');
-  uni={deckView:gl.getUniformLocation(deckProgram,'view'),glow:gl.getUniformLocation(deckProgram,'glow'),blurStep:gl.getUniformLocation(blurProgram,'d')};
-  gl.useProgram(deckProgram);gl.uniform1i(gl.getUniformLocation(deckProgram,'deck'),0);['grain','near','far'].forEach((k,i)=>gl.uniform1i(gl.getUniformLocation(deckProgram,k),i+1));
+  locView=gl.getUniformLocation(program,'view');gl.useProgram(program);gl.uniform1i(gl.getUniformLocation(program,'light'),0);
+  gl.useProgram(lightProgram);gl.uniform1i(gl.getUniformLocation(lightProgram,'near'),0);gl.uniform1i(gl.getUniformLocation(lightProgram,'far'),1);
+  uni={deckView:gl.getUniformLocation(deckProgram,'view'),glowView:gl.getUniformLocation(glowProgram,'view'),blurStep:gl.getUniformLocation(blurProgram,'d')};
+  gl.useProgram(deckProgram);['light','deck','grain'].forEach((k,i)=>gl.uniform1i(gl.getUniformLocation(deckProgram,k),i));
   gl.useProgram(blurProgram);gl.uniform1i(gl.getUniformLocation(blurProgram,'src'),0);
   gl.disable(gl.DEPTH_TEST);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
   gl.clearColor(0,0,0,1);
@@ -1590,10 +1595,10 @@ function uploadTexture(source,wrap){
  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,wrap===gl.REPEAT?gl.LINEAR_MIPMAP_LINEAR:gl.LINEAR);
  return t
 }
-// Quality steps trade sharpness and glow for speed. "Auto" starts high and
-// steps down only while frames really arrive late.
-const QUALITY=[{name:'High',ratio:1.5,cap:1920,glow:true},{name:'Medium',ratio:1,cap:1400,glow:true},{name:'Low',ratio:.75,cap:1000,glow:true},{name:'Minimum',ratio:.6,cap:760,glow:false}];
-let quality=0,autoQuality=true,gpuName='',paceSum=0,paceCount=0,paceSkip=20,paceStart=0;
+// Quality steps only change sharpness; glow and smooth edges are always on.
+// "Auto" steps down when frames are late for a while, and tries again later.
+const QUALITY=[{name:'High',ratio:1.5,cap:1920},{name:'Medium',ratio:1.2,cap:1600},{name:'Low',ratio:1,cap:1280},{name:'Minimum',ratio:.8,cap:960}];
+let quality=0,autoQuality=true,gpuName='',pace=[],paceSkip=60,paceStart=0,lateRuns=0,retryIn=20,retryWait=20;
 function slowGPU(){
  if(!gpuName)try{
   const probe=document.createElement('canvas').getContext('webgl'),info=probe.getExtension('WEBGL_debug_renderer_info');
@@ -1603,27 +1608,35 @@ function slowGPU(){
  return /swiftshader|basic render|llvmpipe|software/i.test(gpuName)
 }
 function setQuality(level){
- quality=clamp(level,0,QUALITY.length-1);paceSum=paceCount=0;paceSkip=12;fitCanvas(true)
+ quality=clamp(level,0,QUALITY.length-1);pace.length=lateRuns=0;paceSkip=20;fitCanvas(true)
 }
 function watchPace(dt){
  if(paceSkip>0){paceSkip--;return}
  if(dt<=0||dt>.5)return;
- paceSum+=dt;if(++paceCount<40)return;
- const mean=paceSum/paceCount;paceSum=paceCount=0;
- textIfChanged($('gpuInfo'),QUALITY[quality].name+' · '+canvas.width+'×'+canvas.height+' · '+Math.round(1/mean)+' fps · '+gpuName);
- if(!autoQuality||mean<.0195)return;
- if(quality<QUALITY.length-1){if(!paceStart)paceStart=mean;setQuality(quality+1);return}
+ pace.push(dt);if(pace.length<60)return;
+ // The median ignores single hitches such as sound decoding or a KO.
+ const span=pace.reduce((a,b)=>a+b),typical=pace.sort((a,b)=>a-b)[30];pace.length=0;
+ textIfChanged($('gpuInfo'),QUALITY[quality].name+' · '+canvas.width+'×'+canvas.height+' · '+Math.round(1/typical)+' fps · '+gpuName);
+ if(!autoQuality)return;
+ if(typical<.0205){
+  lateRuns=0;paceStart=0;
+  if(quality&&!slowGPU()&&(retryIn-=span)<=0){retryWait*=3;retryIn=retryWait;setQuality(quality-1)}
+  return
+ }
+ if(++lateRuns<2)return;
+ if(quality<QUALITY.length-1){if(!paceStart)paceStart=typical;retryIn=retryWait;setQuality(quality+1);return}
  // Every step was tried and the pace never moved: the limit is not the
  // picture (a 30 Hz screen, a busy machine), so give the detail back.
- if(paceStart&&mean>paceStart*.9&&!slowGPU()){autoQuality=false;setQuality(1)}
+ if(paceStart&&typical>paceStart*.9&&!slowGPU()){autoQuality=false;setQuality(0)}
 }
+// Match the drawing buffer to the screen at the current quality.
 function fitCanvas(force=false){
  if(!gpuOK)return;
- const wide=canvas.clientWidth||W,w=2*Math.round(.5*clamp(wide*Math.min(QUALITY[quality].ratio,(window.devicePixelRatio||1)*Math.min(1,QUALITY[quality].ratio)),480,QUALITY[quality].cap)),h=Math.round(w*H/W);
+ const wide=canvas.clientWidth||W,w=2*Math.round(.5*clamp(wide*Math.min(QUALITY[quality].ratio,Math.max(1,window.devicePixelRatio||1)),720,slowGPU()?800:QUALITY[quality].cap)),h=Math.round(w*H/W);
  if(!force&&canvas.width===w&&canvas.height===h)return;
  canvas.width=w;canvas.height=h;
  for(const g of glowTargets){gl.deleteFramebuffer(g.fb);gl.deleteTexture(g.tex)}
- glowTargets=[5,5,16,16].map(k=>{
+ glowTargets=[4,4,14,14,4].map(k=>{
   const tw=Math.max(8,Math.round(w/k)),th=Math.max(8,Math.round(h/k)),tex=gl.createTexture(),fb=gl.createFramebuffer();
   gl.bindTexture(gl.TEXTURE_2D,tex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,tw,th,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
   for(const [k2,v] of [[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE],[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR]])gl.texParameteri(gl.TEXTURE_2D,k2,v);
@@ -1639,7 +1652,7 @@ function paintGrain(){
 }
 // A hangar deck: worn plating, painted lanes, a lift, and light from above.
 function paintDeck(){
- const c=document.createElement('canvas'),k=Math.min(2048,gl.getParameter(gl.MAX_TEXTURE_SIZE))/(W+DECK_PAD*2);
+ const c=document.createElement('canvas'),k=Math.min(slowGPU()?2048:3072,gl.getParameter(gl.MAX_TEXTURE_SIZE))/(W+DECK_PAD*2);
  c.width=Math.round((W+DECK_PAD*2)*k);c.height=Math.round((H+DECK_PAD*2)*k);
  const g=c.getContext('2d');let q=20241;const rnd=()=>(q=(q*16807)%2147483647)/2147483647,mix=(a,b)=>a+rnd()*(b-a);
  g.scale(k,k);g.translate(DECK_PAD,DECK_PAD);
@@ -2696,10 +2709,11 @@ function render(dt){
  updateCamera(dt);
  for(const b of bots)updateBotVisualPose(b);
  recordMotionVisuals();updateBladeTrails();meshLen=0;glowCuts.length=0;
- // Suits, fields and blasts light the deck around them.
+ // Beams, suits, fields and blasts light the deck around them.
  const pools=meshLen;
+ for(const p of bullets)disc(p.x,p.y,58,p.owner?C.blue:C.red,.2,20,0);
  for(const b of bots)if(b.hp>0){const c=b.team?C.blue:C.red;disc(b.x,b.y+6,58,c,b.dash?.24:.09,24,0);if(b.pack.unit?.mode==='field')disc(b.x,b.y,96,fieldTint,.15,28,0)}
- for(const fx of explosions)disc(fx.x,fx.y,95,C.fire,.34*fx.life/fx.max,28,0);
+ for(const fx of explosions)disc(fx.x,fx.y,120,C.fire,.34*fx.life/fx.max,28,0);
  glowCuts.push(pools,meshLen);
  for(const f of ripples)ring(f.x,f.y,f.r,1.5,col(f.color),f.life/f.max,0,Math.PI*2,16);
  for(const p of bullets)drawGPUBullet(p);
@@ -2717,33 +2731,32 @@ function render(dt){
  submitDisplayFrame(alignFrame(dt));
 }
 function submitDisplayFrame(f){
- const view=!dynamicCamera?[W/2,H/2,1]:!f.dynamic&&f.altZ?[f.altX,f.altY,f.altZ]:[f.rx,f.ry,f.z],glow=QUALITY[quality].glow;
+ const view=!dynamicCamera?[W/2,H/2,1]:!f.dynamic&&f.altZ?[f.altX,f.altY,f.altZ]:[f.rx,f.ry,f.z];
  const screen=()=>{gl.bindBuffer(gl.ARRAY_BUFFER,screenBuffer);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);gl.disableVertexAttribArray(1);gl.disable(gl.BLEND)};
- const solidMesh=()=>{gl.enableVertexAttribArray(1);gl.enable(gl.BLEND);gl.useProgram(program);gl.uniform3fv(locView,view)};
+ const solidMesh=(prog,where)=>{gl.enableVertexAttribArray(1);gl.enable(gl.BLEND);gl.useProgram(prog);gl.uniform3fv(where,view)};
+ const texture=(unit,t)=>{gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,t)};
+ const target=t=>{gl.bindFramebuffer(gl.FRAMEBUFFER,t?t.fb:null);gl.viewport(0,0,t?t.w:canvas.width,t?t.h:canvas.height)};
  // Fresh storage every frame: never wait for the GPU to finish the last one.
  const bytes=f.len*4;gl.bindBuffer(gl.ARRAY_BUFFER,dynamicBuffer);
  if(bytes>dynamicCapacity)dynamicCapacity=Math.max(262144,2**Math.ceil(Math.log2(bytes)));
  gl.bufferData(gl.ARRAY_BUFFER,dynamicCapacity,gl.STREAM_DRAW);
  if(f.len>0)gl.bufferSubData(gl.ARRAY_BUFFER,0,f.data.subarray(0,f.len));
- const [a,b,c,d]=glowTargets;
- if(glow){
-  // 1. Luminous geometry only, into a small buffer, blurred at two widths.
-  gl.bindFramebuffer(gl.FRAMEBUFFER,a.fb);gl.viewport(0,0,a.w,a.h);gl.clear(gl.COLOR_BUFFER_BIT);
-  solidMesh();bindBuffer(staticBuffer);gl.drawArrays(gl.TRIANGLES,glowStart,staticCount-glowStart);
-  bindBuffer(dynamicBuffer);let from=0;const cuts=f.cuts||[];
-  for(let i=0;i<=cuts.length;i+=2){const to=i<cuts.length?cuts[i]:f.len;if(to>from)gl.drawArrays(gl.TRIANGLES,from/floatStride,(to-from)/floatStride);from=cuts[i+1]}
-  screen();gl.useProgram(blurProgram);gl.activeTexture(gl.TEXTURE0);
-  const blur=(src,dst,x,y)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,dst.fb);gl.viewport(0,0,dst.w,dst.h);gl.bindTexture(gl.TEXTURE_2D,src.tex);gl.uniform2f(uni.blurStep,x/src.w,y/src.h);gl.drawArrays(gl.TRIANGLES,0,3)};
-  blur(a,b,1,0);blur(b,a,0,1);blur(a,c,1.4,1.4);blur(c,d,1.5,0);blur(d,c,0,1.5)
- }
- // 2. Backdrop, then blocks and suits.
- gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,canvas.width,canvas.height);
- screen();gl.useProgram(deckProgram);gl.uniform3fv(uni.deckView,view);gl.uniform1f(uni.glow,glow?1:0);
- [deckTexture,grainTexture,a.tex,c.tex].forEach((t,i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,t)});
- gl.drawArrays(gl.TRIANGLES,0,3);
- // Do not leave a glow target bound for reading while it is drawn to next.
- for(const i of [2,3]){gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,null)}
- solidMesh();bindBuffer(staticBuffer);gl.drawArrays(gl.TRIANGLES,0,staticCount);
+ const [a,b,c,d,light]=glowTargets;
+ // 1. Luminous geometry only, blurred at two widths in small buffers, then
+ // folded with the vignette into one light buffer.
+ for(const i of [1,2])texture(i,null);
+ texture(0,null);target(a);gl.clear(gl.COLOR_BUFFER_BIT);
+ solidMesh(glowProgram,uni.glowView);bindBuffer(staticBuffer);gl.drawArrays(gl.TRIANGLES,glowStart,staticCount-glowStart);
+ bindBuffer(dynamicBuffer);let from=0;const cuts=f.cuts||[];
+ for(let i=0;i<=cuts.length;i+=2){const to=i<cuts.length?cuts[i]:f.len;if(to>from)gl.drawArrays(gl.TRIANGLES,from/floatStride,(to-from)/floatStride);from=cuts[i+1]}
+ screen();gl.useProgram(blurProgram);
+ const blur=(src,dst,x,y)=>{target(dst);texture(0,src.tex);gl.uniform2f(uni.blurStep,x/src.w,y/src.h);gl.drawArrays(gl.TRIANGLES,0,3)};
+ blur(a,b,1,0);blur(b,a,0,1);blur(a,c,1.4,1.4);blur(c,d,1,0);blur(d,c,0,1);blur(c,d,1.8,0);blur(d,c,0,1.8);
+ gl.useProgram(lightProgram);target(light);texture(1,c.tex);texture(0,a.tex);gl.drawArrays(gl.TRIANGLES,0,3);
+ // 2. Backdrop, then blocks and suits, all lit by that buffer.
+ target(null);gl.useProgram(deckProgram);gl.uniform3fv(uni.deckView,view);
+ texture(2,grainTexture);texture(1,deckTexture);texture(0,light.tex);gl.drawArrays(gl.TRIANGLES,0,3);
+ solidMesh(program,locView);bindBuffer(staticBuffer);gl.drawArrays(gl.TRIANGLES,0,staticCount);
  bindBuffer(dynamicBuffer);if(f.len>0)gl.drawArrays(gl.TRIANGLES,0,f.len/floatStride);
  presentHUD(f);
 }
@@ -2825,7 +2838,7 @@ document.addEventListener('keydown',e=>{
 document.addEventListener('visibilitychange',()=>{resetPresentationClock();if(!document.hidden)scheduleSoundWarmup()});
 if(slowGPU())quality=QUALITY.length-1;
 initGPU();solid(0,0);bladeNav=makeBladeNav();
-$('quality').addEventListener('change',e=>{autoQuality=e.target.value==='auto';paceStart=0;setQuality(autoQuality?(slowGPU()?3:0):Number(e.target.value))});
+$('quality').addEventListener('change',e=>{autoQuality=e.target.value==='auto';paceStart=0;retryIn=retryWait=20;setQuality(autoQuality?(slowGPU()?3:0):Number(e.target.value))});
 if(window.ResizeObserver)new ResizeObserver(()=>fitCanvas()).observe(canvas);else addEventListener('resize',()=>fitCanvas());
 let battleStarted=false;
 $('launchBattle').addEventListener('click',async()=>{
