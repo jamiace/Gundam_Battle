@@ -529,34 +529,16 @@ function packDecision(b,e){
  const q=b.pack;
  if(!q.left||q.unit||b.stun>1e-7||time+1e-7<q.ready||time<q.check||bladeSeparation||ended||b.hp<=0)return '';
  q.check=time+.05;
- const face=angleOf(b,e),d=dist(b,e),other=e.pack.unit;
- const exposed=visible(b,e),attack=other?.mode==='attack';
- let front=0,near=0;
- for(const p of bullets){
-  if(p.owner===b.team||dist(b,p)>240)continue;
-  if(Math.abs(deltaAngle(face,angleOf(b,p)))>FIELD_HALF||!visible(b,p))continue;
-  const dx=b.x-p.x,dy=b.y-p.y,approach=(dx*p.vx+dy*p.vy)/PELLET;
-  if(approach<=0)continue;
-  const miss=Math.abs(dx*p.vy-dy*p.vx)/PELLET;
-  if(miss<50)front++;
-  if(miss<22&&approach<145)near++;
- }
- const pressure=near||front>1;
- if(pressure&&(attack||b.hp<=50||front>1||d<280||!b.ammo))return 'field';
- if(attack&&b.hp>=75&&e.hp<=50&&!front&&e.dashReady>time&&exposed)return 'attack';
- if(attack&&other.at+.38<time&&(front||b.hp<=50||other.drones.some(g=>g.left>0&&dist(g,b)<285)))return 'field';
- if(!b.ammo&&e.ammo&&exposed&&d<290&&front)return 'field';
- if(time<1.4||attack||(d<128&&b.ammo>0))return '';
- // Give each pilot time to read the exchange again when a charge returns.
- const waited=time-q.ready;
- const opening=exposed&&((d<390&&e.dash)||e.stun>0||e.rifleState==='rest'&&d<470);
- const flank=!exposed&&d<500&&b.goal&&dist(b,b.goal)<95;
- const counter=other?.mode==='field'&&d<545;
- const urgent=!b.ammo||e.hp<=25&&d<525;
- if(q.left<PACK_USES&&waited<.55&&!urgent&&!counter)return '';
- if(q.left===1&&b.hp<=50&&e.hp>=75&&!pressure&&waited<3)return '';
- // No deployment is commanded merely because a timer elapsed.
- if(urgent||counter||opening||flank)return 'attack';
+ const d=dist(b,e),exposed=visible(b,e),other=e.pack.unit;
+ // The movement planner found no way out, and a field would stop the hit.
+ if(b.peril<.4)return 'field';
+ if(time<1.4||other?.mode==='attack')return '';
+ // Mix in charges: close in behind a field while no enemy units are out to flank it.
+ if(!other&&exposed&&d<420&&d>130&&q.defense<q.offense)return 'field';
+ // Funnels go behind an open field, join a beam exchange, or finish.
+ if(other?.mode==='field')return d<560&&other.until-time>1.6?'attack':'';
+ const opening=e.stun>1e-7||e.dashReady-time>.9||e.bladeAction||!b.ammo||e.hp<=DAMAGE;
+ if(d<(opening?520:360)&&(exposed||opening))return 'attack';
  return ''
 }
 function fieldContact(b,p,dx,dy,len){
@@ -598,18 +580,21 @@ function stopInField(b,p,dx,dy,len){
 }
 // These flying units pass over arena terrain. Their light pulses still use
 // the normal wall, trail, bounce, stun and damage simulation.
-function funnelSlot(u,f,e,age){
- const axis=u.face+Math.PI;
- const spread=1.24+.39*Math.sin(2.25*age);
- const aim=axis+f.j*spread+.27*Math.sin(age*2.8+f.j);
+function funnelSlot(b,u,f,e,age){
+ // Close the ring: the pilot holds the front, the outer units take both
+ // flanks, and the centre unit slips behind an enemy I-Field.
+ const axis=angleOf(e,b),foe=bots[1-b.team],shielded=fieldLeft(foe)>.2;
+ const spread=shielded?2.25:1.75,middle=shielded?Math.PI:.6*(b.drift||1);
+ const aim=axis+(f.j?f.j*spread:middle)+.2*Math.sin(age*2.8+f.j);
+ const px=e.x+e.vx*.25,py=e.y+e.vy*.25;
  let best=-Infinity;
  for(const da of [0,.29,-.29,.58,-.58,.91,-.91,1.28,-1.28,1.78,-1.78,2.39,-2.39,3.14]){
-  const a=aim+da,rad=208+27*Math.sin(age*2.6+f.j*2);
-  const x=clamp(e.x+Math.cos(a)*rad,MINX+12,MAXX-12),y=clamp(e.y+Math.sin(a)*rad,MINY+12,MAXY-12);
+  const a=aim+da,rad=172+18*Math.sin(age*2.6+f.j*2);
+  const x=clamp(px+Math.cos(a)*rad,MINX+12,MAXX-12),y=clamp(py+Math.sin(a)*rad,MINY+12,MAXY-12);
   if(blocked(x,y,9))continue;
-  let score=-Math.abs(da)*55-Math.abs(Math.hypot(x-e.x,y-e.y)-rad)*.78;
+  let score=-Math.abs(da)*55-Math.abs(Math.hypot(x-px,y-py)-rad)*.78;
   if(visible({x,y},e))score+=85;
-  for(const g of u.drones)if(g!==f&&g.next>0&&g.left)score-=Math.max(0,104-Math.hypot(g.tx-x,g.ty-y))*1.2;
+  for(const g of u.drones)if(g!==f&&g.next>0&&g.left)score-=Math.max(0,120-Math.hypot(g.tx-x,g.ty-y))*1.2;
   if(score>best){best=score;f.tx=x;f.ty=y}
  }
 }
@@ -617,7 +602,12 @@ function funnelVolley(b,f,e){
  // A pulse may be emitted only from a clear location in this electronic arena.
  // Failed emissions leave the six-charge counter, cooldown and FX untouched.
  if(ended||f.out||f.left<=0||time+1e-7<f.next||blocked(f.x,f.y,9)||!visible(f,e))return false;
- const a=angleOf(f,e),dx=Math.cos(a),dy=Math.sin(a);
+ // Lead the target and wait briefly for a pulse that closes an escape route.
+ if(time<(f.look||0))return false;
+ f.look=time+.05;
+ const shot=bestShot(b,e,f,8,false);
+ if(!shot||shot.value<.34-(time-f.next)*.5)return false;
+ const a=shot.angle,dx=Math.cos(a),dy=Math.sin(a);
  const x=f.x+dx*8,y=f.y+dy*8;
  if(blocked(x,y,3)||!visible(f,{x,y}))return false;
  const p={x,y,vx:dx*PELLET,vy:dy*PELLET,owner:b.team,age:0,bounces:0,trail:[{x,y}],funnel:true,funnelDrone:f.j,funnelShot:FUNNEL_SHOTS-f.left+1};
@@ -652,7 +642,7 @@ function advancePack(b,e,dt){
    f.x=b.x+Math.cos(a)*(12+(FIELD_R-12)*t);
    f.y=b.y+Math.sin(a)*(12+(FIELD_R-12)*t);f.turn=a;
   }else if(!f.out){
-   if(time>=f.retarget){funnelSlot(u,f,e,age);f.retarget=time+.115}
+   if(time>=f.retarget){funnelSlot(b,u,f,e,age);f.retarget=time+.115}
    if(!f.next){f.next=u.at+f.travel+.045+(f.j+1)*.125;f.goalX=f.tx;f.goalY=f.ty}
    if(age<f.travel){
     const t=age/f.travel,s=smoothVisual(t),bend=Math.sin(t*Math.PI)*(f.j||.32)*82;
@@ -697,153 +687,271 @@ const PILOTS=Object.freeze([
  Object.freeze({name:'Char',melee:152,shooting:157,accuracy:88,evade:92,skill:188,defense:118,newtype:8}),
  Object.freeze({name:'Amuro',melee:151,shooting:159,accuracy:88,evade:94,skill:187,defense:116,newtype:9})
 ]);
-function makeBot(team,x,y){return {team,x,y,pilot:PILOTS[team],weapon:'rifle',weaponAt:0,weaponSwitches:0,pack:packState(),guardEnergy:GUARD_MAX,clashes:0,duelChain:0,vx:0,vy:0,heading:team===0?0:Math.PI,aim:team===0?0:Math.PI,hp:100,hpVisual:100,hpTrail:100,hudHp:100,ammo:AMMO_MAX,shots:0,hits:0,banks:0,nextShot:.3,rifleRestUntil:0,rifleRestLive:0,rifleChain:0,rifleState:"ready",arcadeIntent:"engage",moveCue:null,cueReads:0,intentChanges:0,decide:0,moveAngle:team?Math.PI:0,drift:round%2?1:-1,goal:null,goalHistory:[],routeVisible:null,mode:'Moving',hitFlash:0,stun:0,stunMax:STUN,dash:null,dashReady:0,dashFlash:0,dashAngle:0,dashUses:0,shotAt:-999,shotAngle:0,motionTrail:[],motionTrailAt:-1,bladeAction:null,bladeElapsed:0,bladeDuration:0,bladeCooldown:0,bladeResolved:false,bladeNextAttack:0,bladeAttackToken:0,bladeResponded:-1,bladeDefenseToken:-1,bladeGuards:0,bladeParries:0,bladeParrySide:team?1:-1,bladeNavAt:0,bladeWaypoint:null,bladeChoreoSide:team?1:-1,bladeIntent:"approach",bladeReadySince:Infinity,bladeMoveOrigin:null,bladeLastAttack:null,bladePendingToken:-1,bladeReactionAt:0,bladeLastDefense:null,bladeTrail:[],bladeTrailAt:-1,knockVX:0,knockVY:0,foot:0,evade:0}}
+function makeBot(team,x,y){return {team,x,y,pilot:PILOTS[team],weapon:'rifle',weaponAt:0,weaponSwitches:0,pack:packState(),guardEnergy:GUARD_MAX,clashes:0,duelChain:0,vx:0,vy:0,heading:team===0?0:Math.PI,aim:team===0?0:Math.PI,hp:100,hpVisual:100,hpTrail:100,hudHp:100,ammo:AMMO_MAX,shots:0,hits:0,banks:0,nextShot:.3,rifleRestUntil:0,rifleRestLive:0,rifleChain:0,rifleState:"ready",decide:0,moveAngle:team?Math.PI:0,drift:round%2?1:-1,goal:null,mode:'Moving',hitFlash:0,stun:0,stunMax:STUN,dash:null,dashReady:0,dashFlash:0,dashAngle:0,dashUses:0,shotAt:-999,shotAngle:0,motionTrail:[],motionTrailAt:-1,bladeAction:null,bladeElapsed:0,bladeDuration:0,bladeCooldown:0,bladeResolved:false,bladeNextAttack:0,bladeAttackToken:0,bladeResponded:-1,bladeDefenseToken:-1,bladeGuards:0,bladeParries:0,bladeParrySide:team?1:-1,bladeNavAt:0,bladeWaypoint:null,bladeChoreoSide:team?1:-1,bladeIntent:"approach",bladeReadySince:Infinity,bladeMoveOrigin:null,bladeLastAttack:null,bladePendingToken:-1,bladeReactionAt:0,bladeLastDefense:null,bladeTrail:[],bladeTrailAt:-1,knockVX:0,knockVY:0,foot:0,evade:0}}
 function reset(){rematch=null;clearSound();flushFrames(true);displayPhase='';round++;time=0;resetDirector();ended=false;paused=false;acc=0;last=performance.now();bots=[makeBot(0,100,120),makeBot(1,1000,510)];bullets=[];particles=[];ripples=[];explosions=[];deathBursts=[];bladeClashes=[];bladeSeparation=null;bladeParryCue=null;bladeTurn=round%2;phase='ranged';finishElapsed=0;finishReason='';pendingWinner=-1;resultShown=false;$('overlay').classList.remove('show');$('pause').textContent='⏸ Pause';fillPilotStats();$('state').textContent=battleLabel({bots});$('round').textContent=String(round).padStart(2,'0');updateUI();}
 function blocked(x,y,pad=R){if(x<MINX+pad||x>MAXX-pad||y<MINY+pad||y>MAXY-pad)return true;for(const w of walls){const qx=clamp(x,w.x,w.x+w.w),qy=clamp(y,w.y,w.y+w.h);if(Math.hypot(x-qx,y-qy)<pad)return true}return false}
 function cross(ax,ay,bx,by){return ax*by-ay*bx}
-function rayHit(x,y,dx,dy,max=Infinity){let best=null;for(const s of wallSegments){const sx=s.x2-s.x1,sy=s.y2-s.y1,den=cross(dx,dy,sx,sy);if(Math.abs(den)<1e-8)continue;const ex=s.x1-x,ey=s.y1-y,t=cross(ex,ey,sx,sy)/den,u=cross(ex,ey,dx,dy)/den;if(t>1e-4&&t<=max&&u>=-1e-7&&u<=1+1e-7&&(!best||t<best.t)){best={t,s,x:x+dx*t,y:y+dy*t}}}return best}
+function rayHit(x,y,dx,dy,max=Infinity){
+ // All surfaces are axis-aligned, so each test is one division.
+ let t=Infinity,best=null;
+ for(let i=0;i<wallSegments.length;i++){
+  const s=wallSegments[i];
+  if(s.axis==='x'){
+   if(dx<1e-10&&dx>-1e-10)continue;
+   const d=(s.v-x)/dx;if(d<=1e-4||d>max||d>=t)continue;
+   const v=y+dy*d;if(v>=s.y1-1e-6&&v<=s.y2+1e-6){t=d;best=s}
+  }else{
+   if(dy<1e-10&&dy>-1e-10)continue;
+   const d=(s.v-y)/dy;if(d<=1e-4||d>max||d>=t)continue;
+   const v=x+dx*d;if(v>=s.x1-1e-6&&v<=s.x2+1e-6){t=d;best=s}
+  }
+ }
+ return best&&{t,s:best,x:x+dx*t,y:y+dy*t}
+}
 function visible(a,b){const dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy);return d<1||!rayHit(a.x,a.y,dx/d,dy/d,d-1)}
-// Local arena navigation: continue a reachable goal until the arena state
-// changes, rather than choosing an unrelated distant point every few seconds.
-function chooseGoal(b,hasSight){
- if(hasSight){b.goal=null;b.routeVisible=true;return}
- if(b.routeVisible){b.goal=null;b.routeVisible=false}
-
- if(b.goal&&walkClear(b.x,b.y,b.goal.x,b.goal.y)){
-  const gap=dist(b,b.goal);
-  // A waypoint on the inner edge of a corner may be visible but steering
-  // cannot reach it without oscillating. Retire it if progress has stopped.
-  if(gap+6<b.goalGap){b.goalGap=gap;b.goalStamp=time}
-  if(gap>24&&time-b.goalStamp<.46)return;
- }
- if(b.goal){b.goalHistory.push(b.goal);if(b.goalHistory.length>5)b.goalHistory.shift()}
- if(!bladeNav)bladeNav=makeBladeNav();
- let best=null,bestValue=-Infinity;
- for(const p of bladeNav){
-  if(!p.ok)continue;const d=dist(b,p);if(d<42||d>155||!walkClear(b.x,b.y,p.x,p.y))continue;
-  const a=Math.atan2(p.y-b.y,p.x-b.x);
-  const repeat=b.goalHistory.reduce((sum,q)=>sum+Math.max(0,1-dist(p,q)/92),0);
-  const value=Math.cos(a-b.moveAngle)*.75+Math.min(d,110)/110-repeat*1.4;
-  if(value>bestValue){bestValue=value;best=p}
- }
- b.goalGap=Infinity;b.goalStamp=time;
- b.goal=best?{x:best.x,y:best.y}:{x:b.x+Math.cos(b.moveAngle)*24,y:b.y+Math.sin(b.moveAngle)*24};
+// ---------------------------------------------------------------------------
+// Tactical AI. It reads only the state of the arena (positions, velocities,
+// live beams, packs) and picks among the actions the suits already have:
+// speed, damage, cooldowns, ammo and energy are the same for every decision.
+// ---------------------------------------------------------------------------
+const AI_STEP=1/60,AI_LOOK=48,AI_AIM=54,AI_HIT=12.2,FIELD_SAFE=FIELD_HALF-7*Math.PI/180;
+// Planning looks up the static walls in a 2px occupancy map; actual movement
+// still uses blocked().
+let aiSolid=null;
+function solid(x,y){
+ if(!aiSolid){aiSolid=new Uint8Array((W/2+1)*(H/2+1));for(let j=0;j<=H/2;j++)for(let i=0;i<=W/2;i++)aiSolid[j*(W/2+1)+i]=blocked(i*2,j*2,R)?1:0}
+ return aiSolid[Math.round(y/2)*(W/2+1)+Math.round(x/2)]!==0
 }
-// Arcade-only spatial awareness: use the visible pulse/trail cells of this
-// particular electronic arena. No new trajectory extrapolation is introduced.
-const ZONE_SIZE=64,ZONE_COLS=Math.ceil(W/ZONE_SIZE),ZONE_ROWS=Math.ceil(H/ZONE_SIZE);
-const zoneMaps=[new Float32Array(ZONE_COLS*ZONE_ROWS),new Float32Array(ZONE_COLS*ZONE_ROWS)];
-function zoneIndex(x,y){return clamp(Math.floor(y/ZONE_SIZE),0,ZONE_ROWS-1)*ZONE_COLS+clamp(Math.floor(x/ZONE_SIZE),0,ZONE_COLS-1)}
-function pulseZones(team){
- const field=zoneMaps[team];field.fill(0);
+const wrapAngle=a=>{a=(a+Math.PI)%(Math.PI*2);return a<0?a+Math.PI:a-Math.PI};
+// Mirror walls are deterministic, so a beam's whole path is known at launch.
+function traceBeam(x,y,vx,vy,bounces=0,age=0,limit=LIFE){
+ const legs=[];
+ while(age<limit){
+  const hit=rayHit(x,y,vx/PELLET,vy/PELLET,PELLET*(limit-age)),end=hit?age+hit.t/PELLET:limit;
+  legs.push({from:age,to:end,x,y,vx,vy});
+  if(!hit||bounces>=MAX_BOUNCES)break;
+  bounces++;age=end;x=hit.x;y=hit.y;
+  if(hit.s.axis==='x')vx=-vx;else vy=-vy;
+  x+=vx/PELLET*.04;y+=vy/PELLET*.04
+ }
+ return legs
+}
+// Sample a path on the shared AI clock: x,y,direction x,direction y per step.
+function sampleBeam(legs,age,steps){
+ const out=new Float32Array(steps*4);let i=0,n=0;
+ for(;n<steps;n++){
+  const t=age+n*AI_STEP;
+  while(i<legs.length&&t>legs[i].to)i++;
+  if(i===legs.length)break;
+  const g=legs[i],s=t-g.from,o=n*4;
+  out[o]=g.x+g.vx*s;out[o+1]=g.y+g.vy*s;out[o+2]=g.vx/PELLET;out[o+3]=g.vy/PELLET
+ }
+ return {at:out,n}
+}
+function beamSamples(p,steps){
+ if(!p.legs)p.legs=traceBeam(p.x,p.y,p.vx,p.vy,p.bounces,p.age);
+ return sampleBeam(p.legs,p.age,steps)
+}
+// Would a frontal I-Field facing "face" swallow a beam at this offset?
+function fieldStops(face,rx,ry,dx,dy){
+ const side=rx*dy-ry*dx,disc=FIELD_R*FIELD_R-side*side;
+ if(disc<=0)return false;
+ const back=rx*dx+ry*dy+Math.sqrt(disc),ax=rx-dx*back,ay=ry-dy*back;
+ return Math.abs(wrapAngle(Math.atan2(ay,ax)-face))<FIELD_SAFE&&Math.abs(wrapAngle(Math.atan2(-dy,-dx)-face))<FIELD_SAFE
+}
+function fieldLeft(b){const u=b.pack.unit;return u?.mode==='field'?Math.max(0,u.until-time):0}
+// Reproduce the real walk/boost motion for one possible decision.
+function rollout(b,heading,steps,dash=0,hold=0){
+ const path=new Float32Array(steps*2),blend=1-Math.exp(-AI_STEP*19),c=Math.cos(heading),s=Math.sin(heading);
+ let x=b.x,y=b.y,vx=b.vx,vy=b.vy,bump=0,boost=dash,ux=c,uy=s,speed=DASH_SPEED,stun=b.stun;
+ if(b.dash){
+  const turn=Math.cos(heading)*b.dash.ux+Math.sin(heading)*b.dash.uy<.72&&!b.dash.turned;
+  boost=b.dash.remaining;speed=turn?DASH_TURN_SPEED:b.dash.speed;
+  if(!turn){ux=b.dash.ux;uy=b.dash.uy}
+ }
+ for(let k=0;k<steps;k++){
+  path[k*2]=x;path[k*2+1]=y;
+  if(stun>1e-7){stun-=AI_STEP;vx=vy=0;continue}
+  if(boost>0){
+   const m=Math.min(boost,MOVE*speed*AI_STEP);
+   if(solid(x+ux*m,y+uy*m)){boost=0;bump++}else{x+=ux*m;y+=uy*m;boost-=m}
+   vx=vy=0;continue
+  }
+  if(k*AI_STEP>=hold){vx+=(c*MOVE-vx)*blend;vy+=(s*MOVE-vy)*blend}
+  if(vx&&solid(x+vx*AI_STEP,y)){vx=0;bump++}else x+=vx*AI_STEP;
+  if(vy&&solid(x,y+vy*AI_STEP)){vy=0;bump++}else y+=vy*AI_STEP
+ }
+ path.bump=bump;return path
+}
+// First contact on a path, how closely beams shave it, and what a field
+// already open (or opened now) would make irrelevant.
+function dangerOn(b,e,path,beams,shield){
+ let hit=Infinity,graze=0;
+ for(const q of beams){
+  const n=Math.min(q.n,path.length/2),at=q.at;let near=Infinity;
+  for(let k=0;k<n;k++){
+   const o=k*4,rx=at[o]-path[k*2],ry=at[o+1]-path[k*2+1],d2=rx*rx+ry*ry;
+   if(d2>1156)continue;
+   if(k*AI_STEP<shield&&fieldStops(Math.atan2(e.y-path[k*2+1],e.x-path[k*2]),rx,ry,at[o+2],at[o+3]))break;
+   if(d2<near)near=d2;
+   if(d2<(AI_HIT+2.2)**2){hit=Math.min(hit,k*AI_STEP);break}
+  }
+  if(near<1156)graze+=(1-Math.sqrt(near)/34)**2
+ }
+ return {hit,graze}
+}
+// Choose the heading that serves the plan, leaving it only when a beam would
+// really connect. A boost is spent on a dodge only if walking cannot do it.
+function steer(b,e,target,bias=1){
+ const foe=bots[1-b.team],beams=[];
  for(const p of bullets){
-  if(p.owner===team)continue;
-  const head=zoneIndex(p.x,p.y);field[head]+=1;
-  // An abstract next-cell warning for this tiled electronic arena.
-  const row=Math.floor(head/ZONE_COLS),column=head%ZONE_COLS;
-  const dx=Math.abs(p.vx)>Math.abs(p.vy)*.55?Math.sign(p.vx):0,dy=Math.abs(p.vy)>Math.abs(p.vx)*.55?Math.sign(p.vy):0;
-  const tx=column+dx,ty=row+dy;
-  if(tx>=0&&tx<ZONE_COLS&&ty>=0&&ty<ZONE_ROWS&&(dx||dy))field[ty*ZONE_COLS+tx]+=.85;
-  // Recently displayed trail cells are a coarse visual occupancy signal.
-  let seen=head;for(let i=p.trail.length-1;i>=0;i-=8){const q=p.trail[i],idx=zoneIndex(q.x,q.y);if(idx!==seen){field[idx]+=.22;seen=idx}}
+  if(p.owner===b.team)continue;
+  const q=beamSamples(p,AI_LOOK);
+  for(let k=0;k<q.n;k+=3)if(Math.hypot(q.at[k*4]-b.x,q.at[k*4+1]-b.y)<190){beams.push(q);break}
  }
- return field
+ const shield=fieldLeft(b),units=foe.pack.unit?.mode==='attack'?foe.pack.unit.drones.filter(f=>f.left>0&&!f.out):[];
+ const rate=(heading,dash)=>{
+  const path=rollout(b,heading,beams.length?AI_LOOK:20,dash),risk=dangerOn(b,e,path,beams,shield);
+  let score=bias*1.5*Math.cos(heading-target)+1.1*Math.cos(heading-b.moveAngle)-.12*path.bump-1.6*risk.graze;
+  if(risk.hit<Infinity)score-=8+14*(AI_LOOK*AI_STEP-risk.hit);
+  // Stay out of the sight lines of funnels that still hold a charge.
+  for(const f of units){
+   const k=Math.min(path.length-2,80),near=1-Math.hypot(f.x-path[k],f.y-path[k+1])/340;
+   if(near>0&&visible(f,{x:path[k],y:path[k+1]}))score-=3*near
+  }
+  const last=path.length-2,mid=20;
+  if(Math.hypot(path[mid]-e.x,path[mid+1]-e.y)<R*2+8)score-=3;
+  // Do not run into a pocket that has no second way out.
+  if(beams.length&&solid(path[last]+Math.cos(heading)*8,path[last+1]+Math.sin(heading)*8))score-=.35;
+  return {heading,dash,score,hit:risk.hit}
+ };
+ const plan=rate(target,0);let best=plan;
+ if(beams.length||plan.score<bias*1.2)for(let k=0;k<24;k++){
+  const r=rate(target+k*Math.PI/12,0);if(r.score>best.score)best=r
+ }
+ b.dashWish=null;b.peril=Infinity;
+ if(best.hit<Infinity&&!b.dash&&!b.bladeAction&&time+1e-7>=b.dashReady){
+  let leap=best;
+  for(let k=0;k<16;k++)for(const reach of [DASH_MAX*.45,DASH_MAX]){
+   const r=rate(target+k*Math.PI/8,reach);if(r.score>leap.score+1)leap=r
+  }
+  if(leap!==best){best=leap;b.dashWish=leap.dash}
+ }
+ if(best.hit<Infinity){
+  // Remember whether raising the I-Field now would answer the threat.
+  const path=rollout(b,best.heading,AI_LOOK,best.dash);
+  if(dangerOn(b,e,path,beams,FIELD_TIME).hit>best.hit+.12)b.peril=best.hit
+ }
+ b.moveAngle=wrapAngle(best.heading);
+ b.evade=plan.hit<Infinity&&Math.cos(best.heading-target)<.97?.12:0;
+ b.beamsNear=beams.length;
+ return best
 }
-function zonePressure(field,x,y){return field[zoneIndex(x,y)]}
-function chooseArcadeMarker(b,field){
- const now=zoneIndex(b.x,b.y),pressure=field[now];
- if(pressure<.72)return null;
- const col=now%ZONE_COLS,row=Math.floor(now/ZONE_COLS);
- let best=null,score=Infinity;
- // Only choose between pre-defined adjacent stage cells, without new ballistic calculations.
- for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1],[1,1],[-1,1],[1,-1],[-1,-1]]){
-  const tx=col+dx,ty=row+dy;if(tx<0||tx>=ZONE_COLS||ty<0||ty>=ZONE_ROWS)continue;
-  const idx=ty*ZONE_COLS+tx,x=clamp((tx+.5)*ZONE_SIZE,MINX+R+3,MAXX-R-3),y=clamp((ty+.5)*ZONE_SIZE,MINY+R+3,MAXY-R-3);
-  if(field[idx]>=pressure||!walkClear(b.x,b.y,x,y))continue;
-  const yaw=Math.atan2(y-b.y,x-b.x);
-  const value=field[idx]+.12*Math.hypot(dx,dy)+.35*(1-Math.cos(yaw-b.moveAngle));
-  if(value<score){score=value;best={x,y}}
+// Boost forward only along a lane that stays safe for the whole boost.
+function lungeSafe(b,e,angle,reach){
+ const beams=bullets.filter(p=>p.owner!==b.team).map(p=>beamSamples(p,24));
+ const path=rollout(b,angle,24,reach);
+ return !path.bump&&dangerOn(b,e,path,beams,fieldLeft(b)).hit===Infinity
+}
+// Ranged plan: keep a useful distance, take ground when protected or ahead,
+// refuse a shielded enemy's front, and go looking when sight is lost.
+function decide(b,e){
+ const foe=bots[1-b.team],sight=visible(b,e),toward=angleOf(b,e),d=dist(b,e);
+ const shield=fieldLeft(b),foeShield=fieldLeft(foe),opening=foe.stun>1e-7||!foe.ammo&&foe.weapon==='rifle';
+ let target,mode='Engaging',lunge=false,bias=1;
+ if(time>=(b.weaveAt||0)){b.weaveAt=time+rand(.45,1.25);if(Math.random()<.55)b.drift=-b.drift}
+ for(const s of [b.drift,-b.drift]){
+  const a=toward+s*1.35;
+  if(!blocked(b.x+Math.cos(a)*46,b.y+Math.sin(a)*46,R+2)){b.drift=s;break}
+ }
+ if(!sight){
+  if(time>=(b.routeAt||0)||!b.goal||dist(b,b.goal)<17){b.goal=bladeRoute(b,e);b.routeAt=time+.3}
+  const g=b.goal||e;target=Math.atan2(g.y-b.y,g.x-b.x);
+  mode=shield>.3?'Field Advance':'Flanking'
+ }else{
+  b.goal=null;
+  let want=250;
+  if(shield>.35){want=105;mode='Field Advance';lunge=d>150;bias=1.5}
+  else if(foeShield>.2){want=370;mode='Falling Back'}
+  else if(opening){want=130;mode='Pressing';lunge=d>170}
+  else if(b.hp>foe.hp)want=220;
+  else if(b.hp<foe.hp)want=290;
+  const pull=clamp((d-want)/110,-1,1);
+  target=toward+b.drift*(Math.PI/2-pull*1.25)
+ }
+ const move=steer(b,e,target,bias);
+ if(b.evade>0)mode='Evading';
+ else if(lunge&&!b.dash&&time+1e-7>=b.dashReady&&walkClear(b.x,b.y,b.x+Math.cos(toward)*DASH_MAX,b.y+Math.sin(toward)*DASH_MAX)){
+  const a=toward+b.drift*.22,reach=Math.min(DASH_MAX,d-R*2-20);
+  if(lungeSafe(b,e,a,reach)){b.moveAngle=a;b.dashWish=reach}
+ }
+ b.mode=mode
+}
+// Every way the enemy can move from here that its current beams do not
+// already close. A good shot is one that removes most of what remains.
+function escapeMap(b,e){
+ const m=b.escape;
+ if(m&&m.time===time&&m.beams===bullets.length)return m;
+ const own=bullets.filter(p=>p.owner===b.team).map(p=>beamSamples(p,AI_AIM));
+ const course=Math.hypot(e.vx,e.vy)>20?Math.atan2(e.vy,e.vx):angleOf(e,b)+Math.PI/2;
+ const foe=bots[1-b.team],shield=fieldLeft(foe),routes=[];let total=0;
+ for(let k=0;k<16;k++){
+  const heading=course+k*Math.PI/8,path=rollout(e,heading,AI_AIM,0,k?.05:0);
+  const weight=k?1+.8*Math.max(0,Math.cos(k*Math.PI/8)):2.6;
+  if(dangerOn(e,b,path,own,shield).hit<Infinity)continue;
+  routes.push({path,weight});total+=weight
+ }
+ if(foe.dashReady<=time&&!foe.dash&&foe.stun<=1e-7)for(let k=0;k<8;k++){
+  const path=rollout(e,course+k*Math.PI/4,AI_AIM,DASH_MAX,.05);
+  if(dangerOn(e,b,path,own,shield).hit<Infinity)continue;
+  routes.push({path,weight:.35});total+=.35
+ }
+ return b.escape={time,beams:bullets.length,routes,total,shield}
+}
+// Lead a moving point: the angle at which beam and path meet, optionally
+// through a mirror wall (the target is reflected instead of the shooter).
+function leadAngle(from,path,wall=null){
+ let k=0,x=0,y=0;
+ for(let i=0;i<5;i++){
+  x=path[k*2];y=path[k*2+1];
+  if(wall){if(wall.axis==='x')x=2*wall.v-x;else y=2*wall.v-y}
+  const next=Math.min(path.length/2-1,Math.max(0,Math.round((Math.hypot(x-from.x,y-from.y)-11)/PELLET/AI_STEP)));
+  if(next===k)break;k=next
+ }
+ return Math.atan2(y-from.y,x-from.x)
+}
+function shotValue(b,e,map,from,angle,muzzle){
+ const c=Math.cos(angle),s=Math.sin(angle),x=from.x+c*muzzle,y=from.y+s*muzzle;
+ if(blocked(x,y,1))return null;
+ const legs=traceBeam(x,y,c*PELLET,s*PELLET,0,0,AI_AIM*AI_STEP),beam=[sampleBeam(legs,0,AI_AIM)];
+ let value=0;
+ for(const r of map.routes)if(dangerOn(e,b,r.path,beam,map.shield).hit<Infinity)value+=r.weight;
+ return {angle,value:value/(map.total||1),bank:!!legs[1]&&!visible(from,e)}
+}
+function bestShot(b,e,from,muzzle,banks){
+ const map=escapeMap(b,e);let best=null;
+ if(!map.routes.length)return null;
+ const consider=angle=>{const v=shotValue(b,e,map,from,angle,muzzle);if(v&&(!best||v.value>best.value))best=v;return v};
+ for(const r of map.routes)consider(leadAngle(from,r.path));
+ if(banks)for(const wall of wallSegments){
+  const angle=leadAngle(from,map.routes[0].path,wall),hit=rayHit(from.x,from.y,Math.cos(angle),Math.sin(angle),620);
+  if(!hit||hit.s!==wall||hit.t<35)continue;
+  const v=shotValue(b,e,map,from,angle,muzzle);
+  if(v){v.bank=true;if(!best||v.value>best.value)best=v}
  }
  return best
 }
-// Stage AI reads the game engine's authored navigation marker, not a new
-// velocity/flight-time predictor. The marker is an existing arena waypoint;
-// it is only a candidate while the matching move animation remains active.
-function publishArcadeMoveCue(b,marker){
- const anchor=marker||b.goal;
- if(anchor&&(marker||b.mode==='Moving in Cover')&&dist(b,anchor)<100&&!blocked(anchor.x,anchor.y,R)){
-  b.moveCue={x:anchor.x,y:anchor.y,until:time+.12};
- }else b.moveCue=null;
-}
-function updateArcadeIntent(b,e,sight,marker){
- // Choose between the arena's existing action states using actual events.
- // The state is held until an animation/event changes rather than rerolled.
- let intent='engage';
- if(b.ammo===0)intent='empty';
- else if(marker)intent='relocate';
- else if(e.moveCue&&time<=e.moveCue.until&&e.stun<=1e-7&&visible(b,e.moveCue))intent='readCue';
- else if(!sight)intent='navigate';
- else if(b.rifleState==='rest')intent='reset';
- if(b.arcadeIntent!==intent){b.arcadeIntent=intent;b.intentChanges++}
- return intent;
-}
-function decide(b,e){
- const sight=visible(b,e);chooseGoal(b,sight);
- const zones=pulseZones(b.team),marker=chooseArcadeMarker(b,zones);
- const intent=updateArcadeIntent(b,e,sight,marker);
- const base=Math.atan2(e.y-b.y,e.x-b.x),d=dist(b,e),danger=bullets.filter(p=>p.owner!==b.team&&Math.hypot(p.x-b.x,p.y-b.y)<235);
- // An actual field collision changes the arcade board. Reconsider the
- // existing motion state on the following simulation step; never treat a
- // merely prospective contact as absorbed.
- const fieldResolved=b.pack.unit?.mode==='field'&&time+1e-7<b.pack.unit.until&&time-(b.fieldAbsorbedAt??-Infinity)<=STEP*1.5;
- if(fieldResolved&&!danger.some(p=>Math.hypot(p.x-b.x,p.y-b.y)<110))b.evade=0;
- // Commit to an unobstructed arc until the outer edge closes.
- if(sight&&!marker&&time>=(b.arcHold||0)){
-  const test=base+b.drift*1.3,alt=base-b.drift*1.3;
-  if(blocked(b.x+Math.cos(test)*44,b.y+Math.sin(test)*44,R+2)&&!blocked(b.x+Math.cos(alt)*44,b.y+Math.sin(alt)*44,R+2)){
-   b.drift=-b.drift;b.arcHold=time+.46+(117-b.pilot.defense)*.018
-  }
- }
- const stageOrbit=intent==='reset'?1.3:(d<160?2.15:d>430?.48:1.3);
- const target=marker?Math.atan2(marker.y-b.y,marker.x-b.x):sight?base+b.drift*stageOrbit:Math.atan2(b.goal.y-b.y,b.goal.x-b.x);
- let best=-Infinity,bestAngle=target,bestThreat=0;
- const n=24;
- for(let k=0;k<n;k++){const ang=k*Math.PI*2/n,c=Math.cos(ang),s=Math.sin(ang);let score=1.15*Math.cos(ang-target)+(danger.length?.42:.66)*Math.cos(ang-b.moveAngle),risk=0,bad=0;
- for(const dt of [.06,.12,.18,.24,.31]){
- const drift=Math.min(dt*.56,.042),x=b.x+c*MOVE*(dt-drift)+b.vx*drift,y=b.y+s*MOVE*(dt-drift)+b.vy*drift;if(blocked(x,y,R+2)){bad+=dt===.06?22:5;continue}
- if(Math.hypot(x-e.x,y-e.y)<R*2+6)bad+=7;
- for(const p of danger){const tx=p.x+p.vx*dt,ty=p.y+p.vy*dt;const dd=Math.hypot(x-tx,y-ty);if(dd<52)risk+=Math.pow(1-dd/52,2)*(dt===.06?26:14)}
- }
- score-=bad+risk+Math.min(3,zonePressure(zones,b.x+c*MOVE*.3,b.y+s*MOVE*.3)*.9);
- if(score>best){best=score;bestAngle=ang;bestThreat=risk}
- }
- b.moveAngle=bestAngle;b.evade=danger.some(p=>Math.hypot(p.x-b.x,p.y-b.y)<110)?0.3:Math.max(0,b.evade-.1);
- b.mode=marker?'Alert Reposition':b.evade>0?'Evading':zonePressure(zones,b.x,b.y)>.9?'Avoiding Crowds':visible(b,e)?'Engaging':'Moving in Cover';
- publishArcadeMoveCue(b,marker);
-}
+// Hold the trigger for a shot worth taking; patience runs out with time.
 function pickAim(b,e){
- const x=e.x+e.vx*.14,y=e.y+e.vy*.14;
- const basePoint={x:clamp(x,MINX+R,MAXX-R),y:clamp(y,MINY+R,MAXY-R)};
- const cue=e.moveCue;
- const cueActive=cue&&time<=cue.until&&e.stun<=1e-7&&b.arcadeIntent==='readCue'&&visible(b,cue);
- const t=cueActive?cue:basePoint;
- b.usingArenaCue=!!cueActive;
- const direct=visible(b,t),bank=[];
- // Ideal arcade mirror surfaces: energy pulses reflect off the arena grid.
- for(const s of wallSegments){
- const m={x:t.x,y:t.y};if(s.axis==='x')m.x=2*s.v-m.x;else m.y=2*s.v-m.y;
- const a=Math.atan2(m.y-b.y,m.x-b.x),dx=Math.cos(a),dy=Math.sin(a);
- const hit=rayHit(b.x,b.y,dx,dy,900);
- if(!hit||hit.s!==s||hit.t<35)continue;
- const rx=hit.x+(s.axis==='x'?-dx:dx)*.3,ry=hit.y+(s.axis==='y'?-dy:dy)*.3;
- if(visible({x:rx,y:ry},t))bank.push(a);
- }
- if(bank.length&&(!direct||Math.random()<.48)){b.mode=b.evade>0?'Evading':'Bank Shot';return bank[Math.floor(rand(0,bank.length))]+rand(-.055,.055)}
- if(direct)return Math.atan2(t.y-b.y,t.x-b.x)+rand(-.085,.085);
- return null;
+ const best=bestShot(b,e,b,R-2,true);
+ if(!best)return null;
+ const waited=time-Math.max(b.shotAt,b.weaponAt,0),need=clamp((b.ammo>20?.70:.78)-waited*.15,.30,.9);
+ if(best.value<need)return null;
+ if(best.bank&&b.evade<=0)b.mode='Bank Shot';
+ return best.angle+rand(-.008,.008)
 }
 function fire(b,e){if(b.weapon!=='rifle'||b.bladeAction||b.stun>1e-7||bladeSeparation||b.ammo<=0)return false;const a=pickAim(b,e);if(a===null)return false;
- const x=b.x+Math.cos(a)*(R-2),y=b.y+Math.sin(a)*(R-2);if(blocked(x,y,1))return false;b.aim=a;b.shots++;b.ammo--;if(b.usingArenaCue)b.cueReads++;b.shotAt=time;b.shotAngle=a;
+ const x=b.x+Math.cos(a)*(R-2),y=b.y+Math.sin(a)*(R-2);if(blocked(x,y,1))return false;b.aim=a;b.shots++;b.ammo--;b.shotAt=time;b.shotAngle=a;
  bullets.push({x,y,vx:Math.cos(a)*PELLET,vy:Math.sin(a)*PELLET,owner:b.team,age:0,bounces:0,trail:[{x,y}]});playSfx("rifle",b.x,b.team);
  for(let i=0;i<3;i++)particle(x,y,Math.cos(a)*rand(25,90)+rand(-45,45),Math.sin(a)*rand(25,90)+rand(-45,45),rand(.09,.19),b.team?'#b6efff':'#ffbbc6',rand(1.4,3.5));return true;
 }
@@ -942,9 +1050,10 @@ function bladeRoute(b,e){
  const prev=new Int32Array(bladeNav.length);prev.fill(-1);prev[start]=start;const queue=[start];
  for(let k=0;k<queue.length&&prev[goal]<0;k++){const i=queue[k];for(const j of bladeNav[i].links){if(prev[j]>=0)continue;prev[j]=i;queue.push(j)}}
  if(prev[goal]<0)return bladeNav[start];
- let first=goal;while(prev[first]!==start)first=prev[first];
- if(dist(b,bladeNav[start])>18)return bladeNav[start];
- return bladeNav[first]
+ // Head for the farthest route point in a straight walk, so replanning
+ // never turns the suit back towards the nearest grid node.
+ for(let i=goal;i!==start;i=prev[i])if(walkClear(b.x,b.y,bladeNav[i].x,bladeNav[i].y))return bladeNav[i];
+ return bladeNav[start]
 }
 // Equipment is local to one actor. "phase" summarizes the two poses for
 // spectators; it never authorizes firing, defense, movement or simulation.
@@ -956,7 +1065,7 @@ function setWeapon(b,next){
  // The existing decision, motion, cooldown and collision remain authoritative.
  if(b.weapon==='rifle'&&next==='saber'&&b.ammo>0&&b.evade>1e-7&&(b.mode==='Evading'||b.mode==='Alert Reposition'))return false;
  b.weapon=next;b.weaponAt=time;b.weaponSwitches++;b.decide=0;
- b.moveCue=null;b.goal=null;b.goalHistory.length=0;b.evade=0;b.usingArenaCue=false;
+ b.goal=null;b.evade=0;
  b.rifleState=next==='rifle'?(time+1e-7<b.rifleRestUntil?'rest':'ready'):'inactive';b.rifleChain=0;
  b.bladeIntent='approach';b.bladeReadySince=Infinity;b.bladeMoveOrigin=null;
  b.bladeWaypoint=null;b.bladeNavAt=0;b.duelChain=0;
@@ -971,14 +1080,17 @@ function updateWeapons(){
   const p=b.pilot;
   // Two thresholds prevent flicker at the approach boundary. Neither value
   // participates in contact detection or movement speed.
-  const enter=R*(14+(p.melee-151.5)*.4-(p.shooting-158)*.15);
+  const lean=(p.melee-151.5)*.13-(p.shooting-158)*.05;
+  // Keep firing while closing: point-blank beams are the hardest to dodge.
+  // Draw early only against an enemy that is out of beams or boosting in.
+  const e=bots[1-b.team],enter=R*(9+lean+(e.weapon==='saber'&&(!e.ammo||e.dash)?2:0));
   const exit=enter+R*3;
   if(b.weapon==='rifle'){
    // Finish the current draw instead of immediately folding it away.
    // A spent rifle is never held merely to fill the animation interval.
    const holding=b.weaponSwitches&&time-b.weaponAt<.62;
    if(time-b.shotAt>=.105&&(!b.ammo||!holding&&clear&&gap<=enter))setWeapon(b,'saber')
-  }else if(b.ammo&&time-b.weaponAt>.48&&(gap>exit||gap>R*10&&!clear)){
+  }else if(b.ammo&&time-b.weaponAt>.48&&(gap>exit||gap>R*8&&!clear)){
    setWeapon(b,'rifle')
   }
  }
@@ -1046,6 +1158,17 @@ function stepBladeRecoil(dt){
 }
 // Continuous arcade movement states. A connected action has priority over
 // navigation; progress through the movement state comes from actual position.
+// The enemy cannot guard right now: stunned, boosting, or out of energy.
+function bladeEdge(b){
+ const e=bots[1-b.team];
+ return e.stun>BLADE_STUN*.5||!!e.dash||e.guardEnergy<1&&!isBladeAttack(e)
+}
+// With no energy to guard, meet the swing with one of our own. Once the
+// rifle is empty the duel has to be settled, so pressing on beats stalling.
+function bladeExtra(b,e){
+ if(b.guardEnergy>=1||!b.ammo||b.duelChain>=1||dist(b,e)>R*2+BLADE_LENGTH||!visible(b,e)||!beginBladeAttack(b,'thrust'))return false;
+ b.bladeLastAttack='thrust';b.bladeReadySince=Infinity;return true
+}
 function decideBladeMove(b,e){
  const toward=Math.atan2(e.y-b.y,e.x-b.x),d=Math.hypot(e.x-b.x,e.y-b.y),arenaBladeReach=R*2+BLADE_LENGTH;
  b.aim=toward;
@@ -1055,7 +1178,14 @@ function decideBladeMove(b,e){
  if(d>arenaBladeReach+R*2||(!canExchange&&!walkClear(b.x,b.y,e.x,e.y))){
   if(time>=b.bladeNavAt||!b.bladeWaypoint||dist(b,b.bladeWaypoint)<17){b.bladeWaypoint=bladeRoute(b,e);b.bladeNavAt=time+.35}
   if(!b.bladeAction){b.bladeIntent='approach';b.bladeReadySince=Infinity;b.bladeMoveOrigin=null}
-  const dest=b.bladeWaypoint||e;b.moveAngle=stageWalkAngle(b,Math.atan2(dest.y-b.y,dest.x-b.x));b.mode=b.bladeAction?bladeActions[b.bladeAction].label:'Approaching';return
+  const dest=b.bladeWaypoint||e;const course=stageWalkAngle(b,Math.atan2(dest.y-b.y,dest.x-b.x)),clear=dest===e||walkClear(b.x,b.y,e.x,e.y);
+  steer(b,e,course,1.6);b.mode=b.bladeAction?bladeActions[b.bladeAction].label:'Approaching';
+  // Boost through the open lane instead of walking into rifle fire.
+  if(clear&&!b.evade&&!b.bladeAction&&!b.dash&&time+1e-7>=b.dashReady){
+   const reach=Math.min(DASH_MAX,d-arenaBladeReach*.7);
+   if(reach>R&&walkClear(b.x,b.y,b.x+Math.cos(toward)*reach,b.y+Math.sin(toward)*reach)&&lungeSafe(b,e,toward,reach)){b.moveAngle=toward;b.dashWish=reach}
+  }
+  return
  }
  // A completed approach or unsuccessful exchange creates a short free
  // movement segment, which can be interrupted by a new arcade action event.
@@ -1080,10 +1210,14 @@ function decideBladeMove(b,e){
  else if(reaction==='slash')arc=d>arenaBladeReach*.8?.8:1.56;
  else if((e.bladeAction==='slash'||e.bladeAction==='thrust')&&b.guardEnergy<1)arc=2.08;
  else if(b.bladeIntent==='reposition'&&d<arenaBladeReach)arc=b.bladeLastAttack==='slash'?1.1:1.68;
+ // Without guard energy, slip out of reach until it returns; press an
+ // enemy that has none left.
+ if(!reaction&&bladeEdge(b))arc=.5;
+ else if(!reaction&&b.ammo&&b.guardEnergy<1&&bots[1-b.team].guardEnergy>=1)arc=2.35;
  if(!reaction&&b.bladeIntent==='reposition')arc+=(b.pilot.evade-93)*.04;
  const a=toward+b.bladeChoreoSide*arc;
  if(blocked(b.x+Math.cos(a)*24,b.y+Math.sin(a)*24,R+1)&&!blocked(b.x+Math.cos(toward-b.bladeChoreoSide*arc)*24,b.y+Math.sin(toward-b.bladeChoreoSide*arc)*24,R+1))b.bladeChoreoSide*=-1;
- b.moveAngle=stageWalkAngle(b,toward+b.bladeChoreoSide*arc);
+ steer(b,e,stageWalkAngle(b,toward+b.bladeChoreoSide*arc),1.6);if(b.bladeAction)b.dashWish=null;
  b.mode=b.bladeAction?bladeActions[b.bladeAction].label:'Repositioning';
 }
 function bladeHitFx(attacker,target){
@@ -1150,7 +1284,7 @@ function advanceBladeActions(dt){
     if(beginBladeDefense(b,e,'parry'))b.bladeLastDefense='parry';
    }else if(canBladeDefense(b,e,'guard')){
     if(beginBladeDefense(b,e,'guard'))b.bladeLastDefense='guard';
-   }
+   }else if(e.bladeElapsed>=.12&&bladeExtra(b,e))b.bladeResponded=e.bladeAttackToken;
   }
  };
  respond();
@@ -1159,7 +1293,7 @@ function advanceBladeActions(dt){
  if(!bots.some(b=>isBladeAttack(b))){
   const eligible=bots.filter(b=>{
    const e=bots[1-b.team];
-   return b.weapon==='saber'&&b.hp>0&&b.stun<=1e-7&&!b.bladeAction&&!b.dash&&b.bladeIntent==='engage'&&b.bladeCooldown<=0&&time+1e-7>=b.bladeNextAttack&&Math.hypot(b.x-e.x,b.y-e.y)<=R*2+BLADE_LENGTH&&visible(b,e);
+   return b.weapon==='saber'&&b.hp>0&&b.stun<=1e-7&&!b.bladeAction&&!b.dash&&(b.bladeIntent==='engage'||bladeEdge(b))&&b.bladeCooldown<=0&&time+1e-7>=b.bladeNextAttack&&Math.hypot(b.x-e.x,b.y-e.y)<=R*2+BLADE_LENGTH&&visible(b,e);
   });
   eligible.sort((a,b)=>a.bladeReadySince-b.bladeReadySince||a.bladeNextAttack-b.bladeNextAttack||((a.team+round)%2)-((b.team+round)%2));
   const first=eligible[0];
@@ -1175,7 +1309,7 @@ function advanceBladeActions(dt){
     const arc=Math.abs(Math.sin(b.moveAngle-b.aim));
     const wide=gap>R*2+BLADE_LENGTH*.72;
     const previous=b.bladeLastAttack;
-    const action=gap<3.2*R?'slash':wide&&previous!=='thrust'?'thrust':
+    const action=bladeEdge(b)?'thrust':gap<3.2*R?'slash':wide&&previous!=='thrust'?'thrust':
       previous==='thrust'&&arc>.34?'slash':
       previous==='slash'&&other.bladeLastDefense!=='parry'?'thrust':
       arc>.87?'slash':Math.random()<.5+(b.pilot.melee-151.5)*.08?'slash':'thrust';
@@ -1256,10 +1390,10 @@ function stepArcadeDash(b,e,dt){
  if(d.remaining<=1e-7){b.dash=null;b.decide=0}
 }
 function maybeArcadeDash(b,e){
- // Pre-existing fiction-only movement labels authorize the optional move.
- // A locked action cannot consume a random duration on every game tick.
- if(b.dash||time+1e-7<b.dashReady)return;
- if(b.mode==='Alert Reposition'||b.mode==='Evading'||b.mode==='Approaching')startArcadeDash(b,e)
+ // The planner asks for a boost of a chosen length; the usual gates apply.
+ const reach=b.dashWish;
+ if(!reach||b.dash||time+1e-7<b.dashReady)return;
+ b.dashWish=null;startArcadeDash(b,e,reach)
 }
 // A spectator rhythm for the arena's luminous pulse effects. Let each
 // suit's current pulses play out before spending more of its 60 charges.
@@ -1272,20 +1406,20 @@ function stepRifleAction(b,e,stunned){
  if(b.rifleState==='rest'||b.rifleState==='recover')b.rifleState='ready';
  if(time+1e-7<b.nextShot)return;
  const live=bullets.reduce((n,p)=>n+(p.owner===b.team&&!p.funnel?1:0),0);
- const budget=b.ammo>30?4:3;
+ const budget=5;
  // An effect budget prevents overlapping banks of pulses from filling
  // the screen. Existing pulse lifetimes, impacts, and trails are untouched.
  if(live>=budget){
-  b.rifleState='rest';b.rifleChain=0;b.rifleRestUntil=time+.18;return;
+  b.rifleState='rest';b.rifleChain=0;b.rifleRestUntil=time+.1;return;
  }
  if(!fire(b,e)){
-  b.rifleState='ready';b.rifleChain=0;b.nextShot=time+CD;return;
+  b.rifleState='ready';b.rifleChain=0;b.nextShot=time+.05;return;
  }
  b.rifleState='fire';b.rifleChain++;b.nextShot=time+CD;
- const burst=b.ammo>15?2:1;
+ const burst=b.ammo>15?3:2;
  if(b.rifleChain>=burst){
   b.rifleChain=0;b.rifleState='rest';b.rifleRestLive=live+1;
-  b.rifleRestUntil=time+(b.ammo>15?.58:.74);
+  b.rifleRestUntil=time+(b.ammo>15?.46:.6);
  }
 }
 const stageRead=[{},{}];
@@ -1293,7 +1427,7 @@ function stageSnapshot(){
  for(const b of bots){
   const q=stageRead[b.team];
   q.x=b.x;q.y=b.y;q.vx=b.vx;q.vy=b.vy;q.stun=b.stun;q.team=b.team;
-  q.moveCue=b.moveCue;q.bladeAction=b.bladeAction;q.bladeLastAttack=b.bladeLastAttack;
+  q.bladeAction=b.bladeAction;q.bladeLastAttack=b.bladeLastAttack;
   q.guardEnergy=b.guardEnergy;q.bladeIntent=b.bladeIntent;q.dash=b.dash;
  }
 }
@@ -1316,7 +1450,7 @@ function simulate(dt){
  // Read positions and cues before either suit moves or generates new effects.
  for(const b of bots){const e=stageRead[1-b.team],stunned=b.stun>1e-7;
  if(stunned){
-   b.mode='Stunned';b.moveCue=null;b.dash=null;b.dashFlash=0;
+   b.mode='Stunned';b.dash=null;b.dashFlash=0;
    stepBeamDisplacement(b,e,dt);
    b.vx=0;b.vy=0;b.decide=0;
  }else{
