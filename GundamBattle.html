@@ -1076,10 +1076,9 @@ function wantedWeapon(b,e,gap,clear){
   // Never volunteer for a duel while the enemy has nothing left to shoot.
   if(!e.ammo)return threat&&gap<reach+4&&(isBladeAttack(e)||e.dash)?'saber':'rifle';
   if(b.weaponSwitches&&time-b.weaponAt<.62)return 'rifle';
-  const lean=(b.pilot.melee-151.5)*.13-(b.pilot.shooting-158)*.05;
   // A stunned or guardless enemy at arm's length is worth a cut.
   const open=e.stun>1e-7||e.guardEnergy<1;
-  return clear&&gap<=R*(threat?7.4:open?7:5.6)+R*lean?'saber':'rifle'
+  return clear&&gap<=R*(threat?7.4:open?7:5.6)?'saber':'rifle'
  }
  if(b.bladeAction||time-b.weaponAt<.3)return 'saber';
  return gap>(e.ammo?R*8.6:reach+12)||gap>R*6.5&&!clear?'rifle':'saber'
